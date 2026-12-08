@@ -223,27 +223,42 @@ function isAllowedAdmin(user) {
 
 async function loadSections() {
     if (!currentUser) return;
+    const user = currentUser;
     sectionsLoadError = '';
     setStatus('Loading sections...');
     try {
         const email = String(currentUser.email || '').toLowerCase();
         if (!email) throw new Error('Your signed-in account needs an email address to view class sections.');
-        const [snap, branches] = await Promise.all([getDocs(query(
+        const [sectionResult, branchResult] = await Promise.allSettled([getDocs(query(
             collection(db, COLLECTIONS.classSections),
             where('members', 'array-contains-any', MEMBER_ROLES.map(role => ({ email, role })))
         )), getDocs(collection(db, 'schoolBranches'))]);
-        schoolBranches = branches.docs.map(d => ({ ...d.data(), id: d.id }));
+        if (currentUser !== user) return;
+        if (sectionResult.status === 'rejected') throw sectionResult.reason;
+        sections = sectionResult.value.docs.map(d => ({ ...d.data(), id: d.id })).sort(compareSections);
+        schoolBranches = branchResult.status === 'fulfilled'
+            ? branchResult.value.docs.map(d => ({ ...d.data(), id: d.id })) : [];
+        // Retain existing assignments and filters even if branch metadata is unavailable.
+        const branchIds = new Set(schoolBranches.map(branch => branch.id));
+        for (const section of sections) {
+            if (section.branchId && !branchIds.has(section.branchId)) {
+                schoolBranches.push({ id: section.branchId, name: section.branchId, orgId: section.orgId || '' });
+                branchIds.add(section.branchId);
+            }
+        }
         els.sectionBranch.innerHTML = '<option value="">Choose branch</option>' + schoolBranches.map(branch => `<option value="${esc(branch.id)}">${esc(branch.name)} (${esc(branch.id)}) · ${esc(branch.orgId)}</option>`).join('');
         const selectedBranch = els.sectionBranchFilter.value;
         els.sectionBranchFilter.innerHTML = '<option value="all">All branches</option><option value="unassigned">Unassigned sections</option>' + schoolBranches.map(branch => `<option value="${esc(branch.id)}">${esc(branch.name)} (${esc(branch.id)})</option>`).join('');
         els.sectionBranchFilter.value = [...els.sectionBranchFilter.options].some(option => option.value === selectedBranch) ? selectedBranch : 'all';
-        sections = snap.docs.map(d => ({ id: d.id, ...d.data() })).sort(compareSections);
         if (activeSectionId && !sections.some(section => section.id === activeSectionId)) {
             closeStudentPanel();
         }
         renderSections();
-        setStatus(`${sections.length} section${sections.length === 1 ? '' : 's'} loaded`);
+        const branchWarning = branchResult.status === 'rejected'
+            ? ` School branch metadata could not be loaded${branchResult.reason?.code === 'permission-denied' ? ': access denied; publish the schoolBranches read rule' : '; try refreshing'}. Existing sections can still be edited.` : '';
+        setStatus(`${sections.length} section${sections.length === 1 ? '' : 's'} loaded.${branchWarning}`);
     } catch (error) {
+        if (currentUser !== user) return;
         sections = [];
         sectionsLoadError = error.code === 'permission-denied'
             ? 'Unable to load class sections: access was denied. Check your section membership and Firestore rules, then refresh.'
