@@ -11,7 +11,7 @@ test('existing records generate admission emails and first six phone digits with
     const student = { id: 'student101', admissionNo: '00614', phone: '+91 98765-43210' };
     const rows = await build([student], ' DSSSangareddy.com ');
     assert.equal(rows[0].email, '00614@dsssangareddy.com');
-    assert.equal(rows[0].password, '919876');
+    assert.equal(rows[0].password, '987654');
     assert.equal(rows[0].status, 'ready');
     assert.equal(student.email, undefined);
     assert.equal(student.password, undefined);
@@ -57,4 +57,11 @@ test('password reset preview skips unlinked and duplicate logins, flags short ph
     ]);
     assert.deepEqual(rows.map(row => row.status), ['ready', 'skip', 'skip', 'invalid']);
     assert.ok(rows.every(row => !Object.hasOwn(row, 'password')));
+});
+
+test('phone-derived initial passwords ignore country-code digits', async () => {
+    for (const phone of ['9666033404', '+91 96660 33404', '0091-9666033404']) {
+        const rows = await build([{id:'755', admissionNo:'755',phone}], 'school.example');
+        assert.equal(rows[0].password, '966603');
+    }
 });

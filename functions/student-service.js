@@ -160,7 +160,7 @@ async function manageStudentAccount(request) {
     if (data.resetPasswordFromPhone === true) {
         const student = snap.data();
         if (!student.authUid) throw new AccountError('failed-precondition', 'Student has no linked login account.');
-        const password = String(student.phone || '').replace(/\D/g, '').slice(0, 6);
+        const password = String(student.phone || '').replace(/\D/g, '').slice(-10).slice(0, 6);
         if (password.length < 6) throw new AccountError('invalid-argument', 'Phone must contain at least 6 digits.');
         const profile = await db.doc(`studentProfiles/${segment(student.authUid)}`).get();
         const membership = profile.exists && profileMemberships(profile.data())[data.sectionId];

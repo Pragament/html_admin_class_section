@@ -62,6 +62,9 @@ let sections = [];
 let schoolBranches = [];
 let sectionsLoadError = '';
 let students = [];
+let selectedStudentIds = new Set();
+let pendingStudentDeletion = null;
+let bulkStudentDeleteBusy = false;
 let activeSectionId = null;
 let editingStudentId = null;
 let pendingDeleteId = null;
@@ -97,6 +100,8 @@ const els = {
     closeStudentPanelBtn: $('closeStudentPanelBtn'),
     studentSearchInput: $('studentSearchInput'),
     studentCount: $('studentCount'),
+    selectedStudentCount: $('selectedStudentCount'),
+    deleteSelectedStudentsBtn: $('deleteSelectedStudentsBtn'),
     studentTableWrap: $('studentTableWrap'),
     sectionDialog: $('sectionDialog'),
     sectionForm: $('sectionForm'),
@@ -191,6 +196,13 @@ function bindEvents() {
     els.studentAdmissionNo.addEventListener('input', updateStudentId);
     els.studentLinkLogin.addEventListener('change', updateStudentLoginFields);
     els.studentSearchInput.addEventListener('input', renderStudents);
+    els.studentTableWrap.addEventListener('change', handleStudentSelection);
+    els.deleteSelectedStudentsBtn.addEventListener('click', openBulkStudentDeleteDialog);
+    els.confirmDialog.addEventListener('close', () => {
+        els.confirmForm.querySelector('[type="submit"]').hidden = false;
+        pendingStudentDeletion = null;
+    });
+    els.confirmDialog.addEventListener('cancel', event => { if (bulkStudentDeleteBusy) event.preventDefault(); });
     els.exportStudentsCsvBtn.addEventListener('click', exportStudentsCsv);
     els.studentTemplateBtn.addEventListener('click', downloadStudentTemplate);
     els.studentCsvInput.addEventListener('change', importStudentsCsv);
@@ -320,6 +332,7 @@ function openCreateDialog() {
     els.sectionForm.reset();
     els.sectionId.value = '';
     els.sectionBranch.disabled = false;
+    els.sectionBranch.required = true;
     els.sectionBranch.value = '';
     els.sectionEnabled.checked = true;
     renderMemberRows([]);
@@ -334,6 +347,7 @@ function openEditDialog(id) {
     els.sectionId.value = section.id;
     els.sectionBranch.value = section.branchId || '';
     els.sectionBranch.disabled = Boolean(section.branchId);
+    els.sectionBranch.required = false;
     els.sectionName.value = section.sectionName || section.name || '';
     els.className.value = section.className || '';
     els.title.value = section.title || '';
@@ -348,10 +362,20 @@ async function saveSection(event) {
     const id = els.sectionId.value;
     const data = sectionFormData();
     try {
-        const response = await callStudentApi('saveSchoolSection', { sectionId: id || undefined, section: data });
         const section = sections.find(item => item.id === id);
-        if (section) Object.assign(section, data, response.data);
-        else sections.push({ ...data, ...response.data });
+        const assigningBranch = data.branchId && data.branchId !== section?.branchId;
+        if (id && !assigningBranch) {
+            // Do not add empty branch fields to legacy sections or change branch identity.
+            const { branchId, ...fields } = data;
+            await updateDoc(doc(db, COLLECTIONS.classSections, id), {
+                ...fields, updatedAt: serverTimestamp(), updatedBy: currentUser.email || currentUser.uid
+            });
+            if (section) Object.assign(section, fields);
+        } else {
+            const response = await callStudentApi('saveSchoolSection', { sectionId: id || undefined, section: data });
+            if (section) Object.assign(section, data, response.data);
+            else sections.push({ ...data, ...response.data });
+        }
         toast(id ? 'Section updated' : 'Section created');
         sections.sort(compareSections);
         els.sectionDialog.close();
@@ -389,6 +413,7 @@ function openDeleteDialog(id) {
 
 async function deleteConfirmed(event) {
     event.preventDefault();
+    if (pendingDeleteType === 'students') { await deleteSelectedStudents(); return; }
     if (pendingDeleteType === 'student') {
         await deleteStudent();
         return;
@@ -579,6 +604,7 @@ async function openStudentPanel(sectionId) {
     const section = sections.find(item => item.id === sectionId);
     if (!section) return;
     activeSectionId = sectionId;
+    selectedStudentIds.clear();
     students = [];
     els.studentPanel.hidden = false;
     els.studentSearchInput.value = '';
@@ -590,6 +616,7 @@ async function openStudentPanel(sectionId) {
 
 function closeStudentPanel() {
     activeSectionId = null;
+    selectedStudentIds.clear();
     students = [];
     if (els.studentPanel) els.studentPanel.hidden = true;
     if (els.studentSearchInput) els.studentSearchInput.value = '';
@@ -602,10 +629,12 @@ async function loadStudents() {
     setStatus(`Loading students for ${sectionLabel(section)}...`);
     try {
         const snap = await getDocs(collection(db, COLLECTIONS.classSections, section.id, COLLECTIONS.students));
-        students = snap.docs.map(d => ({ id: d.id, ...d.data() })).sort(compareStudents);
+        if (activeSectionId !== section.id) return;
+        students = snap.docs.map(d => ({ ...d.data(), id: d.id })).sort(compareStudents);
         renderStudents();
         setStatus(`${students.length} student${students.length === 1 ? '' : 's'} loaded for ${sectionLabel(section)}`);
     } catch (error) {
+        if (activeSectionId !== section.id) return;
         students = [];
         renderStudents();
         setStatus(error.message || 'Unable to load students');
@@ -623,12 +652,17 @@ function renderStudentPanelHeader() {
 
 function renderStudents() {
     if (!els.studentTableWrap) return;
+    selectedStudentIds = new Set([...selectedStudentIds].filter(id => students.some(student => student.id === id && !student.authUid)));
     const visible = filteredStudents();
+    const deletable = visible.filter(student => !student.authUid);
+    els.selectedStudentCount.textContent = `${selectedStudentIds.size} selected`;
+    els.deleteSelectedStudentsBtn.disabled = bulkStudentDeleteBusy || selectedStudentIds.size === 0;
     els.studentCount.textContent = String(visible.length);
     els.studentTableWrap.innerHTML = visible.length ? `
         <table class="section-table student-table">
             <thead>
                 <tr>
+                    <th scope="col"><input type="checkbox" data-select-all-students aria-label="Select all unlinked students matching search" ${deletable.length && deletable.every(student => selectedStudentIds.has(student.id)) ? 'checked' : ''} ${!deletable.length || bulkStudentDeleteBusy ? 'disabled' : ''}></th>
                     <th scope="col">Student</th>
                     <th scope="col">Email / Username</th>
                     <th scope="col">Login</th>
@@ -641,6 +675,7 @@ function renderStudents() {
             <tbody>
                 ${visible.map(student => `
                     <tr>
+                        <td><input type="checkbox" data-select-student="${esc(student.id)}" aria-label="Select ${esc(studentLabel(student))}" ${selectedStudentIds.has(student.id) ? 'checked' : ''} ${student.authUid || bulkStudentDeleteBusy ? 'disabled' : ''} ${student.authUid ? 'title="Linked students must be disabled instead of deleted"' : ''}></td>
                         <td><strong>${esc(studentLabel(student))}</strong></td>
                         <td>${esc(student.email || '')}</td>
                         <td>${student.authUid ? 'Linked' : 'No account'}</td>
@@ -649,8 +684,8 @@ function renderStudents() {
                         <td><code>${esc(student.id)}</code></td>
                         <td>
                             <div class="row-actions">
-                                <button class="btn small" type="button" data-edit-student="${student.id}">Edit</button>
-                                <button class="btn small danger" type="button" data-delete-student="${student.id}">Delete</button>
+                                <button class="btn small" type="button" data-edit-student="${esc(student.id)}">Edit</button>
+                                <button class="btn small danger" type="button" data-delete-student="${esc(student.id)}">Delete</button>
                             </div>
                         </td>
                     </tr>
@@ -659,12 +694,85 @@ function renderStudents() {
         </table>
     ` : '<div class="empty-card">No students found for this section.</div>';
 
+    const selectAll = els.studentTableWrap.querySelector('[data-select-all-students]');
+    if (selectAll) selectAll.indeterminate = deletable.some(student => selectedStudentIds.has(student.id)) && !deletable.every(student => selectedStudentIds.has(student.id));
     document.querySelectorAll('[data-edit-student]').forEach(btn => {
         btn.addEventListener('click', () => openEditStudentDialog(btn.dataset.editStudent));
     });
     document.querySelectorAll('[data-delete-student]').forEach(btn => {
         btn.addEventListener('click', () => openDeleteStudentDialog(btn.dataset.deleteStudent));
     });
+}
+
+function handleStudentSelection(event) {
+    if (bulkStudentDeleteBusy) return;
+    if (event.target.matches('[data-select-all-students]')) {
+        filteredStudents().filter(student => !student.authUid).forEach(student => {
+            if (event.target.checked) selectedStudentIds.add(student.id); else selectedStudentIds.delete(student.id);
+        });
+    } else if (event.target.matches('[data-select-student]')) {
+        const student = students.find(student => student.id === event.target.dataset.selectStudent);
+        if (!student || student.authUid) return;
+        if (event.target.checked) selectedStudentIds.add(student.id); else selectedStudentIds.delete(student.id);
+    } else return;
+    renderStudents();
+}
+
+function openBulkStudentDeleteDialog() {
+    const section = activeSection();
+    if (!section || bulkStudentDeleteBusy) return;
+    const selected = students.filter(student => selectedStudentIds.has(student.id) && !student.authUid);
+    if (!selected.length) return;
+    pendingStudentDeletion = { sectionId: section.id, sectionName: sectionLabel(section), students: selected.map(student => ({ id: student.id, name: studentLabel(student) })) };
+    pendingDeleteType = 'students';
+    els.confirmTitle.textContent = `Delete ${selected.length} Students?`;
+    els.confirmText.textContent = `Permanently remove these ${selected.length} student records from ${sectionLabel(section)}: ${selected.map(student => `${studentLabel(student)} (${student.id})`).join(', ')}. Only this section's roster entries will be removed. Linked accounts are protected. This cannot be undone.`;
+    els.confirmDialog.showModal();
+}
+
+async function deleteSelectedStudents() {
+    if (bulkStudentDeleteBusy || !pendingStudentDeletion) return;
+    const pending = pendingStudentDeletion;
+    bulkStudentDeleteBusy = true;
+    const submit = els.confirmForm.querySelector('[type="submit"]');
+    submit.disabled = true;
+    els.cancelDeleteBtn.disabled = true;
+    let deleted = 0;
+    const failures = [];
+    try {
+        for (const student of pending.students) {
+            els.confirmText.textContent = `Deleting ${student.name} (${student.id}) from ${pending.sectionName}… ${deleted} deleted so far.`;
+            try {
+                await callStudentApi('deleteSchoolStudent', { sectionId: pending.sectionId, studentId: student.id });
+                deleted++;
+                if (activeSectionId === pending.sectionId) {
+                    students = students.filter(item => item.id !== student.id);
+                    selectedStudentIds.delete(student.id);
+                    renderStudents();
+                }
+            } catch (error) {
+                failures.push(`${student.id}: ${error.message || 'Unable to delete'}`);
+                if (!['failed-precondition', 'not-found'].includes(error.code)) break;
+            }
+        }
+        const remaining = pending.students.length - deleted;
+        const summary = `${deleted} deleted from ${pending.sectionName}; ${remaining} not deleted.`;
+        setStatus(summary);
+        toast(summary);
+        pendingStudentDeletion = null;
+        pendingDeleteType = null;
+        if (failures.length) {
+            els.confirmTitle.textContent = 'Student deletion results';
+            els.confirmText.textContent = `${summary} ${failures.join(' ')} Review the remaining selected students before retrying.`;
+            submit.hidden = true;
+        } else els.confirmDialog.close();
+    } finally {
+        bulkStudentDeleteBusy = false;
+        submit.disabled = false;
+        // Restore the submit button when the dialog closes, after results have been read.
+        els.cancelDeleteBtn.disabled = false;
+        renderStudents();
+    }
 }
 
 function filteredStudents() {
@@ -964,7 +1072,7 @@ function passwordResetRows(students) {
     return students.map(student => {
         const digits = String(student.phone || '').replace(/\D/g, '');
         let status = 'ready';
-        let message = 'Ready to reset to first 6 phone digits';
+        let message = 'Ready to reset to first 6 of the last 10 phone digits';
         if (!student.authUid) { status = 'skip'; message = 'No linked login account — will skip'; }
         else if (accounts.has(student.authUid)) { status = 'skip'; message = 'Same login already included — will skip'; }
         else if (digits.length < 6) { status = 'invalid'; message = 'Phone must contain at least 6 digits'; }
@@ -1006,7 +1114,7 @@ function existingStudentAccountRows(students, schoolDomain) {
         if (!student.authUid) emails.add(email);
         return {
             id: student.id, admissionNo, email: student.authUid ? student.email || '' : email,
-            password: !student.authUid && !message ? digits.slice(0, 6) : '',
+            password: !student.authUid && !message ? digits.slice(-10).slice(0, 6) : '',
             name: student.studentName || student.name || student.id,
             status: student.authUid ? 'skip' : message ? 'invalid' : 'ready', message
         };
@@ -1025,7 +1133,7 @@ function previewExistingAccounts() {
         const ready = accountRows.filter(row => row.status === 'ready').length;
         const invalid = accountRows.filter(row => row.status === 'invalid').length;
         const skipped = accountRows.filter(row => row.status === 'skip').length;
-        $('bulkAccountsStatus').textContent = `${ready} ready; ${invalid} invalid; ${skipped} already linked. Initial passwords use the first 6 phone digits. ${invalid ? 'Correct invalid student records, then preview again.' : ''}`;
+        $('bulkAccountsStatus').textContent = `${ready} ready; ${invalid} invalid; ${skipped} already linked. Initial passwords use the first 6 of the last 10 phone digits. ${invalid ? 'Correct invalid student records, then preview again.' : ''}`;
         $('runBulkAccountsBtn').disabled = invalid > 0 || ready === 0;
     } catch (error) {
         accountRows = [];
@@ -1111,7 +1219,7 @@ async function createBulkAccounts() {
                     : { sectionId, studentId: row.id, createOnly: true, linkExisting: true, password: row.password,
                         student: { email: row.email, admissionNo: row.admissionNo } });
                 row.status = resetting ? 'reset' : result.data.status === 'skipped' ? 'skip' : result.data.status === 'linked' ? 'linked' : 'created';
-                row.message = resetting ? 'Password reset to first 6 phone digits; existing sessions revoked' : row.status === 'skip' ? 'Already linked — skipped'
+                row.message = resetting ? 'Password reset to first 6 of the last 10 phone digits; existing sessions revoked' : row.status === 'skip' ? 'Already linked — skipped'
                     : result.data.status === 'linked' ? 'Existing login linked to this section; password unchanged'
                     : 'Account and login profile created';
             } catch (error) {

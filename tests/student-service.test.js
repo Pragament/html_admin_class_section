@@ -195,7 +195,7 @@ test('cross-section linking rejects mismatched identity and accounts without stu
 
 test('bulk password reset uses the stored first six phone digits and preserves account/profile fields', async () => {
     const f = fixture();
-    f.records.get('classSections/section/students/student').phone = '012 345-6789';
+    f.records.get('classSections/section/students/student').phone = '+91 012 345-6789';
     const { authUid } = await f.service.manageStudentAccount(f.request({ password: 'old-password' }));
     const profileBefore = structuredClone(f.records.get(`studentProfiles/${authUid}`));
     const rosterBefore = structuredClone(f.records.get('classSections/section/students/student'));
@@ -219,4 +219,14 @@ test('bulk password reset rejects unauthorized, unlinked, short-phone and mismat
     f.records.set(`studentProfiles/${authUid}`, { sectionId: 'other', studentDocId: 'other', active: true });
     await assert.rejects(f.service.manageStudentAccount(f.request({ resetPasswordFromPhone: true })), /not linked/);
     assert.equal(f.users.get(authUid).password, 'old-password');
+});
+
+test('phone-derived password reset ignores country-code digits', async () => {
+    const f = fixture();
+    const {authUid} = await f.service.manageStudentAccount(f.request({password:'old-password'}));
+    for (const phone of ['9666033404', '+91 96660 33404', '0091-9666033404']) {
+        f.records.get('classSections/section/students/student').phone = phone;
+        await f.service.manageStudentAccount(f.request({resetPasswordFromPhone:true}));
+        assert.equal(f.users.get(authUid).password, '966603');
+    }
 });

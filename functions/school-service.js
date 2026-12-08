@@ -168,13 +168,15 @@ function createSchoolService({ db, timestamp, requireAdmin }) {
         await sectionAccess(request, section.data());
         const ref = sectionRef.collection('students').doc(id(data.studentId));
         return db.runTransaction(async tx => {
+            const currentSection = await tx.get(sectionRef);
+            if (!currentSection.exists) fail('not-found', 'Section not found.');
             const student = await tx.get(ref);
             if (!student.exists) fail('not-found', 'Student not found.');
             if (student.data().authUid) fail('failed-precondition', 'Disable linked students instead of deleting them.');
-            const branchId = section.data().branchId;
+            const branchId = currentSection.data().branchId;
             const registryRef = branchId ? db.doc(`schoolBranches/${branchId}/admissions/${admission(student.data().admissionNo || student.id)}`) : null;
             const registry = registryRef ? await tx.get(registryRef) : null;
-            if (registry?.exists) {
+            if (registry?.exists && registry.data().sections?.[data.sectionId] === ref.id) {
                 const sections = { ...registry.data().sections };
                 delete sections[data.sectionId];
                 if (Object.keys(sections).length) tx.update(registryRef, { sections }); else tx.delete(registryRef);

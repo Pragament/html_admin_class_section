@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>School Admin - Class Sections</title>
-    <link rel="stylesheet" href="styles.css?v=20261106.1" />
+    <link rel="stylesheet" href="styles.css?v=20261110.1" />
 </head>
 <body>
     <header class="topbar" id="topbar" hidden>
@@ -88,6 +88,7 @@
                     </div>
                     <div class="action-bar">
                         <button class="btn primary" id="newStudentBtn" type="button">New Student</button>
+                        <button class="btn danger" id="deleteSelectedStudentsBtn" type="button" disabled>Delete Selected</button>
                         <button class="btn" id="exportStudentsCsvBtn" type="button">Export Students</button>
                         <button class="btn" id="studentTemplateBtn" type="button">Student Template</button>
                         <label class="btn file-btn">
@@ -105,6 +106,7 @@
                         <input id="studentSearchInput" type="search" placeholder="Name, phone, id" />
                     </label>
                     <span class="count-chip" id="studentCount">0</span>
+                    <span class="count-chip" id="selectedStudentCount">0 selected</span>
                 </div>
                 <div id="studentTableWrap" class="table-wrap"></div>
             </section>
@@ -123,7 +125,7 @@
             </div>
             <div class="form-grid">
                 <label class="field">
-                    <span>School Branch</span><select id="sectionBranch" required></select>
+                    <span>School Branch (optional when editing)</span><select id="sectionBranch" required></select>
                 </label>
                 <label class="field">
                     <span>Section Name</span>
@@ -207,14 +209,14 @@
         <div class="modal-card">
             <div class="modal-head"><div><h2>Bulk Student Accounts</h2><p id="bulkAccountsSection"></p></div><button id="closeBulkAccountsBtn" class="btn" type="button">Close</button></div>
             <label class="field"><span>School Domain</span><input id="accountSchoolDomain" type="text" autocomplete="off" placeholder="dsssangareddy.com" /></label>
-            <p>Use existing student records: email is admission-number@school-domain (for example, 614@dsssangareddy.com). The initial password is the first 6 digits of the phone number, ignoring formatting.</p>
+            <p>Use existing student records: email is admission-number@school-domain (for example, 614@dsssangareddy.com). The initial password is the first 6 of the last 10 phone digits, ignoring formatting and country code (for example, +91 9666033404 → 966603).</p>
             <div class="action-bar"><button id="previewExistingAccountsBtn" class="btn" type="button">Preview Existing Students</button></div>
             <p>Or download the template for students without login accounts. Fill in each school email and an initial password of 6–128 characters, then import it here. Existing linked accounts are skipped; matching admission number and phone can link the same login to another section without changing its password; passwords are never displayed or stored in Firestore.</p>
             <div class="action-bar">
                 <button id="accountTemplateBtn" class="btn" type="button">Download Account Template</button>
                 <label class="btn file-btn">Preview Account CSV<input id="accountCsvInput" type="file" accept=".csv,text/csv" /></label>
             </div>
-            <p>Reset passwords for linked students in this section to the first 6 phone digits. This changes the shared login password across all their sections and signs out existing sessions.</p>
+            <p>Reset passwords for linked students in this section to the first 6 of the last 10 phone digits. This changes the shared login password across all their sections and signs out existing sessions.</p>
             <div class="action-bar"><button id="previewPasswordResetsBtn" class="btn" type="button">Preview Password Resets</button></div>
             <p id="bulkAccountsStatus" role="status" aria-live="polite"></p>
             <div id="bulkAccountsPreview" class="table-wrap"></div>
@@ -236,6 +238,6 @@
     </dialog>
 
     <div id="toast" class="toast"></div>
-    <script type="module" src="app.js?v=20261106.1"></script>
+    <script type="module" src="app.js?v=20261110.1"></script>
 </body>
 </html>
